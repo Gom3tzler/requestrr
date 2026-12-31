@@ -4,6 +4,7 @@ using Microsoft.Extensions.Logging;
 using Requestrr.WebApi.RequestrrBot.ChatClients.Discord;
 using Requestrr.WebApi.RequestrrBot.DownloadClients;
 using Requestrr.WebApi.RequestrrBot.DownloadClients.Lidarr;
+using Requestrr.WebApi.RequestrrBot.Logging;
 using Requestrr.WebApi.RequestrrBot.Notifications;
 using Requestrr.WebApi.RequestrrBot.Notifications.Music;
 using System;
@@ -15,18 +16,21 @@ namespace Requestrr.WebApi.RequestrrBot.Music
     {
         private readonly DiscordSettingsProvider _settingsProvider;
         private readonly MusicNotificationsRepository _notificationsRepository;
+        private readonly IRequestLogger _requestLogger;
         private LidarrClient _lidarrClient;
 
 
         public MusicWorkflowFactory(
             DiscordSettingsProvider settingsProvider,
             MusicNotificationsRepository musicNotificationsRepository,
-            LidarrClient lidarrClient
+            LidarrClient lidarrClient,
+            IRequestLogger requestLogger
         )
         {
             _settingsProvider = settingsProvider;
             _notificationsRepository = musicNotificationsRepository;
             _lidarrClient = lidarrClient;
+            _requestLogger = requestLogger;
         }
 
 
@@ -39,10 +43,12 @@ namespace Requestrr.WebApi.RequestrrBot.Music
                     interaction.User.Username
                     ),
                 categoryId,
+                GetCategoryName(categoryId),
                 GetMusicClient<IMusicSearcher>(settings),
                 GetMusicClient<IMusicRequester>(settings),
                 new DiscordMusicUserInterface(interaction, GetMusicClient<IMusicSearcher>(settings)),
-                CreateMusicNotificationWorkflow(interaction, settings)
+                CreateMusicNotificationWorkflow(interaction, settings),
+                _requestLogger
                 );
         }
 
@@ -93,6 +99,12 @@ namespace Requestrr.WebApi.RequestrrBot.Music
             }
 
             throw new Exception($"Invalid configured music download client {settings.MusicDownloadClient}");
+        }
+
+        private string GetCategoryName(int categoryId)
+        {
+            var category = _lidarrClient.GetSettings().Categories.FirstOrDefault(c => c.Id == categoryId);
+            return category?.Name ?? $"Category {categoryId}";
         }
     }
 }

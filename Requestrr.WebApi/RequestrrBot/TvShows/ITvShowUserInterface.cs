@@ -15,12 +15,13 @@ namespace Requestrr.WebApi.RequestrrBot.TvShows
         Task WarnAlreadySeasonAlreadyRequestedAsync(TvShow tvShow, TvSeason tvSeason);
         Task WarnSeasonAlreadyAvailableAsync(TvShow tvShow, TvSeason selectedSeason);
         Task DisplayTvShowDetailsForSeasonAsync(TvShowRequest request, TvShow tvShow, TvSeason tvSeasons);
-        Task DisplayTvShowIssueDetailsAsync(TvShowRequest request, TvShow tvShow, string issue);
-        Task DisplayTvShowIssueModalAsync(TvShowRequest request, TvShow tvShow, string issue);
+        Task DisplayTvShowIssueDetailsAsync(TvShowRequest request, TvShow tvShow, string issue, int? seasonNumber, int? episodeNumber, int? seasonPage = null, int? episodePage = null);
+        Task DisplayTvShowIssueModalAsync(TvShowRequest request, TvShow tvShow, string issue, int? seasonNumber, int? episodeNumber);
         Task CompleteTvShowIssueModalRequestAsync(TvShow tvShow, bool success);
-        Task DisplayMultiSeasonSelectionAsync(TvShowRequest request, TvShow tvShow, TvSeason[] tvSeasons);
+        Task DisplayMultiSeasonSelectionAsync(TvShowRequest request, TvShow tvShow, TvSeason[] tvSeasons, int page = 0);
         Task DisplayRequestDeniedForSeasonAsync(TvShow tvShow, TvSeason selectedSeason);
         Task DisplayRequestSuccessForSeasonAsync(TvShow tvShow, TvSeason selectedSeason);
+        Task DisplayRequestPendingForSeasonAsync(TvShow tvShow, TvSeason selectedSeason, int requestId);
         Task WarnAlreadyNotifiedForSeasonsAsync(TvShow tvShow, TvSeason selectedSeason);
         Task AskForSeasonNotificationRequestAsync(TvShow tvShow, TvSeason selectedSeason);
         Task DisplayNotificationSuccessForSeasonAsync(TvShow tvShow, TvSeason selectedSeason);

@@ -13,6 +13,13 @@
       "MovieRoles": [],
       "MusicRoles": [],
       "MonitoredChannels": [],
+      "RequestApprovalAdminRoleIds": [],
+      "RequestApprovalAdminChannelIds": [],
+      "RequestApprovalAdminChannelAllRequests": false,
+      "RequestApprovalDeleteAdminMessages": false,
+      "RequestApprovalEmojiApprove": "✅",
+      "RequestApprovalEmojiDeny": "❌",
+      "RequestApprovalEnabled": false,
       "EnableRequestsThroughDirectMessages": false,
       "AutomaticallyNotifyRequesters": true,
       "NotificationMode": "PrivateMessages",
@@ -39,6 +46,7 @@
       ],
       "SearchNewRequests": true,
       "MonitorNewRequests": true,
+      "AutoTagRequesters": false,
       "UseSSL": false,
       "Version": "1"
     },
@@ -87,6 +95,7 @@
       ],
       "SearchNewRequests": true,
       "MonitorNewRequests": true,
+      "AutoTagRequesters": false,
       "UseSSL": false,
       "Version": "3"
     },
@@ -109,6 +118,7 @@
       ],
       "SearchNewRequests": true,
       "MonitorNewRequests": true,
+      "AutoTagRequesters": false,
       "UseSSL": false,
       "Version": "4"
     }
@@ -126,8 +136,14 @@
     "Client": "Disabled",
     "Restrictions": "None"
   },
+  "Logging": {
+    "Enabled": false,
+    "RetentionDays": 90,
+    "DiscordLoggingEnabled": false,
+    "DiscordChannelId": ""
+  },
   "Port": 4545,
   "BaseUrl": "",
   "DisableAuthentication": false,
-  "Version": "2.1.3"
+  "Version": "2.1.7"
 }

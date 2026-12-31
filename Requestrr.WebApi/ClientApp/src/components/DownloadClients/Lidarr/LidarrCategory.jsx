@@ -12,6 +12,7 @@ import { removeLidarrCategory } from "../../../store/actions/LidarrClientActions
 import ValidatedTextbox from "../../Inputs/ValidatedTextbox"
 import Dropdown from "../../Inputs/Dropdown"
 import MultiDropdown from "../../Inputs/MultiDropdown"
+import { isCategoryTargetValid } from "../categoryValidation"
 
 import {
   Row,
@@ -68,9 +69,16 @@ function LidarrCategory(props) {
       dispatch(loadTags(false));
     }
 
-    if (prevProps?.isSaving !== props.isSaving)
+    if (prevProps !== undefined && prevProps.isSaving !== props.isSaving)
       setIsOpen(false)
   });
+
+
+  useEffect(() => {
+    // Saving was refused, so show what is wrong with this category
+    if (props.isSubmitted && (!isNameValid || !isTargetValid()))
+      setIsOpen(true);
+  }, [props.isSubmitted]);
 
 
 
@@ -109,6 +117,12 @@ function LidarrCategory(props) {
 
 
 
+  const isTargetValid = () => {
+    return isCategoryTargetValid(props.category, reduxState.lidarr.profiles, reduxState.lidarr.paths.map(x => x.path))
+      && reduxState.lidarr.metadataProfiles.some(x => x.id === props.category.metadataProfileId);
+  };
+
+
   const setCategory = (fieldChanged, data) => {
     dispatch(setLidarrCategory(props.category.id, fieldChanged, data));
   };
@@ -116,7 +130,7 @@ function LidarrCategory(props) {
 
   const deleteCategory = () => {
     setIsOpen(false);
-    setTimeout(() => dispatch(removeLidarrCategory(props.category.id), 150));
+    setTimeout(() => dispatch(removeLidarrCategory(props.category.id)), 150);
   };
 
 
@@ -162,6 +176,7 @@ function LidarrCategory(props) {
                   <div className="input-group-button">
                     <Dropdown
                       name="Path"
+                      keepUnavailable={true}
                       value={props.category.rootFolder}
                       items={reduxState.lidarr.paths.map(x => { return { name: x.path, value: x.path } })}
                       onChange={newPath => setCategory("rootFolder", newPath)} />
@@ -189,7 +204,7 @@ function LidarrCategory(props) {
                       : null
                   }
                   {
-                    props.isSubmitted && reduxState.lidarr.paths.length === 0 ? (
+                    (props.isSubmitted || reduxState.lidarr.paths.length > 0) && !reduxState.lidarr.paths.some(x => x.path === props.category.rootFolder) ? (
                       <Alert className="mt-3 mb-0 text-wrap " color="warning">
                         <strong>A path is required.</strong>
                       </Alert>)
@@ -200,6 +215,7 @@ function LidarrCategory(props) {
                   <div className="input-group-button">
                     <Dropdown
                       name="Profile"
+                      keepUnavailable={true}
                       value={props.category.profileId}
                       items={reduxState.lidarr.profiles.map(x => { return { name: x.name, value: x.id } })}
                       onChange={newProfile => setCategory("profileId", newProfile)} />
@@ -227,7 +243,7 @@ function LidarrCategory(props) {
                       : null
                   }
                   {
-                    props.isSubmitted && reduxState.lidarr.profiles.length === 0 ? (
+                    (props.isSubmitted || reduxState.lidarr.profiles.length > 0) && !reduxState.lidarr.profiles.some(x => x.id === props.category.profileId) ? (
                       <Alert className="mt-3 mb-0 text-wrap " color="warning">
                         <strong>A profile is required.</strong>
                       </Alert>)
@@ -275,6 +291,7 @@ function LidarrCategory(props) {
                   <div className="input-group-button">
                     <Dropdown
                       name="Metadata Profile"
+                      keepUnavailable={true}
                       value={props.category.metadataProfileId}
                       items={reduxState.lidarr.metadataProfiles.map(x => { return { name: x.name, value: x.id } })}
                       onChange={newMetadataProfile => setCategory("metadataProfileId", newMetadataProfile)} />
@@ -302,7 +319,7 @@ function LidarrCategory(props) {
                       : null
                   }
                   {
-                    props.isSubmitted && reduxState.lidarr.metadataProfiles.length === 0 ? (
+                    (props.isSubmitted || reduxState.lidarr.metadataProfiles.length > 0) && !reduxState.lidarr.metadataProfiles.some(x => x.id === props.category.metadataProfileId) ? (
                       <Alert className="mt-3 mb-0 text-wrap " color="warning">
                         <strong>A metadata profile is required.</strong>
                       </Alert>)

@@ -10,6 +10,7 @@ using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using Requestrr.WebApi.Extensions;
 using Requestrr.WebApi.RequestrrBot.Movies;
+using Requestrr.WebApi.RequestrrBot.Notifications;
 using Requestrr.WebApi.RequestrrBot.TvShows;
 using static Requestrr.WebApi.RequestrrBot.DownloadClients.Ombi.OmbiClient;
 
@@ -217,7 +218,7 @@ namespace Requestrr.WebApi.RequestrrBot.DownloadClients.Ombi
             throw new System.Exception("An error occurred while searching for a movie from Ombi");
         }
 
-        public async Task<Dictionary<int, Movie>> SearchAvailableMoviesAsync(HashSet<int> movieIds, System.Threading.CancellationToken token)
+        public async Task<Dictionary<int, Movie>> SearchAvailableMoviesAsync(HashSet<int> movieIds, TitleLookup lookup, System.Threading.CancellationToken token)
         {
             var retryCount = 0;
 
@@ -336,7 +337,7 @@ namespace Requestrr.WebApi.RequestrrBot.DownloadClients.Ombi
             throw new System.Exception("An error occurred while getting details for a tv show from Ombi");
         }
 
-        public async Task<IReadOnlyList<TvShow>> GetTvShowDetailsAsync(HashSet<int> tvShowIds, System.Threading.CancellationToken token)
+        public async Task<IReadOnlyList<TvShow>> GetTvShowDetailsAsync(HashSet<int> tvShowIds, TitleLookup lookup, System.Threading.CancellationToken token)
         {
             var retryCount = 0;
 
@@ -352,7 +353,7 @@ namespace Requestrr.WebApi.RequestrrBot.DownloadClients.Ombi
 
                         try
                         {
-                            var show = await GetTvShowDetailsAsync(new TvShowRequest(null, int.MinValue), showId);
+                            var show = await GetTvShowDetailsAsync(new TvShowRequest(null, int.MinValue, string.Empty), showId);
                             tvShows.Add(show);
                         }
                         catch
@@ -497,6 +498,12 @@ namespace Requestrr.WebApi.RequestrrBot.DownloadClients.Ombi
                     SeasonNumber = x.seasonNumber,
                     IsAvailable = x.episodes.FirstOrDefault()?.available == true,
                     IsRequested = x.episodes.All(x => x.CanBeRequested()) ? RequestedState.None : x.episodes.All(x => !x.CanBeRequested()) ? RequestedState.Full : RequestedState.Partial,
+                    Episodes = x.episodes?.Select(e => new TvEpisode
+                    {
+                        EpisodeNumber = e.episodeNumber,
+                        IsAvailable = e.available,
+                        IsRequested = e.requested
+                    }).OrderBy(e => e.EpisodeNumber).ToArray() ?? Array.Empty<TvEpisode>()
                 }).ToArray(),
                 IsRequested = jsonTvShow.requested || jsonTvShow.available,
             };

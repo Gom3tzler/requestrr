@@ -10,6 +10,7 @@ using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using Requestrr.WebApi.Extensions;
 using Requestrr.WebApi.RequestrrBot.TvShows;
+using Requestrr.WebApi.RequestrrBot.Notifications;
 using static Requestrr.WebApi.RequestrrBot.DownloadClients.Sonarr.SonarrClient;
 
 namespace Requestrr.WebApi.RequestrrBot.DownloadClients.Sonarr
@@ -229,7 +230,7 @@ namespace Requestrr.WebApi.RequestrrBot.DownloadClients.Sonarr
             throw new System.Exception("An error occurred while searching for tv show details with Sonarr");
         }
 
-        public async Task<IReadOnlyList<TvShow>> GetTvShowDetailsAsync(HashSet<int> theTvDbIds, CancellationToken token)
+        public async Task<IReadOnlyList<TvShow>> GetTvShowDetailsAsync(HashSet<int> theTvDbIds, TitleLookup lookup, CancellationToken token)
         {
             try
             {
@@ -240,6 +241,7 @@ namespace Requestrr.WebApi.RequestrrBot.DownloadClients.Sonarr
                     try
                     {
                         var series = await FindSeriesInSonarrAsync(tvDbId);
+                        await lookup.AddResultAsync(tvDbId, ConvertToTrackedTitle(series), async x => ConvertToTrackedTitle(await GetSeriesBySonarrIdAsync(x)));
 
                         if (series != null && series.id != null && series.id > 0)
                         {
@@ -305,13 +307,15 @@ namespace Requestrr.WebApi.RequestrrBot.DownloadClients.Sonarr
                 throw new System.Exception($"An error occurred while requesting tv show \"{tvShow.Title}\" from Sonarr, could not find category with id {request.CategoryId}");
             }
 
+            _logger.LogIfCategoryIncomplete("Sonarr", category.Name, category.ProfileId, category.RootFolder);
+
             var response = await HttpGetAsync($"{BaseURL}/series/lookup?term=tvdb:{tvShow.TheTvDbId}");
             await response.ThrowIfNotSuccessfulAsync("SonarrSeriesLookup failed", x => x.error);
 
             var jsonResponse = await response.Content.ReadAsStringAsync();
             var jsonTvShow = JsonConvert.DeserializeObject<IEnumerable<JSONTvShow>>(jsonResponse).First();
 
-            int[] tags = category.Tags;
+            int[] tags = await GetTagsForRequestAsync(request, category);
 
             string seriesType = category.SeriesType;
 
@@ -388,7 +392,9 @@ namespace Requestrr.WebApi.RequestrrBot.DownloadClients.Sonarr
                 throw new System.Exception($"An error occurred while requesting tv show \"{tvShow.Title}\" from Sonarr, could not find category with id {request.CategoryId}");
             }
 
-            sonarrSeries.tags = JToken.FromObject(category.Tags);
+            int[] tags = await GetTagsForRequestAsync(request, category);
+
+            sonarrSeries.tags = JToken.FromObject(RequesterTagHelper.MergeWithExistingTags((JToken)sonarrSeries.tags, tags));
             sonarrSeries.qualityProfileId = category.ProfileId;
             sonarrSeries.monitored = SonarrSettings.MonitorNewRequests;
             sonarrSeries.seasonFolder = category.UseSeasonFolders;
@@ -477,6 +483,24 @@ namespace Requestrr.WebApi.RequestrrBot.DownloadClients.Sonarr
             return series;
         }
 
+        private async Task<JSONTvShow> GetSeriesBySonarrIdAsync(string sonarrId)
+        {
+            var response = await HttpGetAsync($"{BaseURL}/series/{sonarrId}");
+
+            if (response.StatusCode == HttpStatusCode.NotFound)
+                return null;
+
+            await response.ThrowIfNotSuccessfulAsync("SonarrSerieGet failed", x => x.error);
+
+            var jsonResponse = await response.Content.ReadAsStringAsync();
+            return JsonConvert.DeserializeObject<JSONTvShow>(jsonResponse);
+        }
+
+        private static TrackedTitle ConvertToTrackedTitle(JSONTvShow title)
+        {
+            return title?.id > 0 ? new TrackedTitle { Id = title.tvdbId ?? 0, ClientId = title.id.ToString(), ImdbId = title.imdbId, Title = title.title } : null;
+        }
+
         private async Task<JSONTvShow> SearchSerieByTvDbIdAsync(int tvDbId)
         {
             var response = await HttpGetAsync($"{BaseURL}/series/lookup?term=tvdb:{tvDbId}");
@@ -520,6 +544,7 @@ namespace Requestrr.WebApi.RequestrrBot.DownloadClients.Sonarr
                         SeasonNumber = x.seasonNumber,
                         IsAvailable = tvEpisodes.First().IsAvailable,
                         IsRequested = allEpisodesDownloaded ? RequestedState.Full : partiallyDownloaded ? RequestedState.Partial : RequestedState.None,
+                        Episodes = tvEpisodes
                     };
                 }
                 else if (jsonTvShow.ExistsInSonarr())
@@ -529,6 +554,7 @@ namespace Requestrr.WebApi.RequestrrBot.DownloadClients.Sonarr
                         SeasonNumber = x.seasonNumber,
                         IsAvailable = false,
                         IsRequested = isTvShowMonitored ? RequestedState.Full : RequestedState.None,
+                        Episodes = Array.Empty<TvEpisode>()
                     };
                 }
                 else
@@ -537,7 +563,8 @@ namespace Requestrr.WebApi.RequestrrBot.DownloadClients.Sonarr
                     {
                         SeasonNumber = x.seasonNumber,
                         IsAvailable = false,
-                        IsRequested = RequestedState.None
+                        IsRequested = RequestedState.None,
+                        Episodes = Array.Empty<TvEpisode>()
                     };
                 }
 
@@ -626,6 +653,50 @@ namespace Requestrr.WebApi.RequestrrBot.DownloadClients.Sonarr
             return $"{protocol}://{settings.Hostname}:{settings.Port}{settings.BaseUrl}/api/v3";
         }
 
+        /// <summary>
+        /// Returns the category tags, plus the requester's tag when auto tagging is enabled
+        /// </summary>
+        private async Task<int[]> GetTagsForRequestAsync(TvShowRequest request, SonarrCategory category)
+        {
+            if (!SonarrSettings.AutoTagRequesters)
+            {
+                return category.Tags;
+            }
+
+            try
+            {
+                return await RequesterTagHelper.GetTagsWithRequester(
+                    category.Tags,
+                    request.User.Username,
+                    BaseURL,
+                    async () => await GetTagsAsync(),
+                    async label => await CreateTagAsync(label),
+                    t => t.label,
+                    t => t.id,
+                    _logger);
+            }
+            catch (System.Exception ex)
+            {
+                _logger.LogWarning(ex, $"Failed to create/resolve requester tag for user \"{request.User.Username}\", proceeding without user tag");
+                return category.Tags;
+            }
+        }
+
+        private async Task<IList<JSONTag>> GetTagsAsync()
+        {
+            var response = await HttpGetAsync($"{BaseURL}/tag");
+            var jsonResponse = await response.Content.ReadAsStringAsync();
+            return JsonConvert.DeserializeObject<IList<JSONTag>>(jsonResponse);
+        }
+
+        private async Task<JSONTag> CreateTagAsync(string label)
+        {
+            var response = await HttpPostAsync($"{BaseURL}/tag", JsonConvert.SerializeObject(new { label, id = 0 }));
+            await response.ThrowIfNotSuccessfulAsync("SonarrTagCreation failed", x => x.error);
+            var jsonResponse = await response.Content.ReadAsStringAsync();
+            return JsonConvert.DeserializeObject<JSONTag>(jsonResponse);
+        }
+
         private Task<HttpResponseMessage> HttpGetAsync(string url)
         {
             return HttpGetAsync(_httpClientFactory.CreateClient(), SonarrSettings, url);
@@ -699,6 +770,7 @@ namespace Requestrr.WebApi.RequestrrBot.DownloadClients.Sonarr
             public List<JSONSeason> seasons { get; set; }
             public int year { get; set; }
             public int? tvdbId { get; set; }
+            public string imdbId { get; set; }
             public string titleSlug { get; set; }
 
             public bool ExistsInSonarr()

@@ -12,6 +12,7 @@ using Newtonsoft.Json.Linq;
 using Requestrr.WebApi.Extensions;
 using Requestrr.WebApi.RequestrrBot.Locale;
 using Requestrr.WebApi.RequestrrBot.Movies;
+using Requestrr.WebApi.RequestrrBot.Notifications;
 using Requestrr.WebApi.RequestrrBot.TvShows;
 
 namespace Requestrr.WebApi.RequestrrBot.DownloadClients.Overseerr
@@ -35,6 +36,11 @@ namespace Requestrr.WebApi.RequestrrBot.DownloadClients.Overseerr
             _httpClientFactory = httpClientFactory;
             _logger = logger;
             _overseerrSettingsProvider = overseerrSettingsProvider;
+        }
+
+        public OverseerrSettings GetSettings()
+        {
+            return OverseerrSettings;
         }
 
         public static async Task TestConnectionAsync(HttpClient httpClient, ILogger<OverseerrClient> logger, OverseerrTestSettings settings)
@@ -201,7 +207,7 @@ namespace Requestrr.WebApi.RequestrrBot.DownloadClients.Overseerr
             return sonarrServiceSettings;
         }
 
-        async Task<Dictionary<int, Movie>> IMovieSearcher.SearchAvailableMoviesAsync(HashSet<int> movieIds, CancellationToken token)
+        async Task<Dictionary<int, Movie>> IMovieSearcher.SearchAvailableMoviesAsync(HashSet<int> movieIds, TitleLookup lookup, CancellationToken token)
         {
             try
             {
@@ -211,7 +217,8 @@ namespace Requestrr.WebApi.RequestrrBot.DownloadClients.Overseerr
                 {
                     try
                     {
-                        var movie = await SearchMovieAsync(new MovieRequest(null, int.MinValue), movieId);
+                        var (movie, trackedTitle) = await GetMovieAsync(new MovieRequest(null, int.MinValue), movieId);
+                        await lookup.AddResultAsync(movieId, trackedTitle, FindTrackedMovieAsync);
 
                         if (movie.Available)
                         {
@@ -221,6 +228,14 @@ namespace Requestrr.WebApi.RequestrrBot.DownloadClients.Overseerr
                     catch (System.Exception ex)
                     {
                         _logger.LogError(ex, $"An error occurred while getting availability for a specific movie with TMDB ID {movieId} from Overseer: " + ex.Message);
+
+                        if (IsFailedLookup(ex))
+                            await lookup.AddResultAsync(movieId, null, FindTrackedMovieAsync);
+
+                        //Overseerr answered, so only this movie has a problem and the others can still be checked
+                        if (!IsConnectionError(ex))
+                            continue;
+
                         throw new Exception($"An error occurred while getting availability for a specific movie with TMDB ID {movieId} from Overseer: " + ex.Message);
                     }
                 }
@@ -234,7 +249,7 @@ namespace Requestrr.WebApi.RequestrrBot.DownloadClients.Overseerr
             }
         }
 
-        async Task<IReadOnlyList<TvShow>> ITvShowSearcher.GetTvShowDetailsAsync(HashSet<int> tvShowIds, CancellationToken token)
+        async Task<IReadOnlyList<TvShow>> ITvShowSearcher.GetTvShowDetailsAsync(HashSet<int> tvShowIds, TitleLookup lookup, CancellationToken token)
         {
             try
             {
@@ -244,12 +259,21 @@ namespace Requestrr.WebApi.RequestrrBot.DownloadClients.Overseerr
                 {
                     try
                     {
-                        var show = await GetTvShowDetailsAsync(new TvShowRequest(null, int.MinValue), showId);
+                        var (show, trackedTitle) = await GetTvShowAsync(new TvShowRequest(null, int.MinValue, string.Empty), showId);
+                        await lookup.AddResultAsync(showId, trackedTitle, FindTrackedTvShowAsync);
                         tvShows.Add(show);
                     }
                     catch (System.Exception ex)
                     {
                         _logger.LogError(ex, $"An error occurred while getting availability for a specific tv show with TMDB ID {showId} from Overseer: " + ex.Message);
+
+                        if (IsFailedLookup(ex))
+                            await lookup.AddResultAsync(showId, null, FindTrackedTvShowAsync);
+
+                        //Overseerr answered, so only this tv show has a problem and the others can still be checked
+                        if (!IsConnectionError(ex))
+                            continue;
+
                         throw new Exception($"An error occurred while getting availability for a specific tv show with TMDB ID {showId} from Overseer: " + ex.Message);
                     }
                 }
@@ -396,6 +420,11 @@ namespace Requestrr.WebApi.RequestrrBot.DownloadClients.Overseerr
 
         public async Task<Movie> SearchMovieAsync(MovieRequest request, int theMovieDbId)
         {
+            return (await GetMovieAsync(request, theMovieDbId)).Movie;
+        }
+
+        private async Task<(Movie Movie, TrackedTitle TrackedTitle)> GetMovieAsync(MovieRequest request, int theMovieDbId)
+        {
             try
             {
                 var category = GetCurrentCategory(request, $"with TMDB Id {theMovieDbId}");
@@ -406,12 +435,12 @@ namespace Requestrr.WebApi.RequestrrBot.DownloadClients.Overseerr
 
                 var movie = JsonConvert.DeserializeObject<JSONMedia>(jsonResponse);
 
-                return ConvertMovie(movie, category.Is4K ? movie.MediaInfo?.Status4k : movie.MediaInfo?.Status);
+                return (ConvertMovie(movie, category.Is4K ? movie.MediaInfo?.Status4k : movie.MediaInfo?.Status), ConvertToTrackedTitle(movie));
             }
             catch (System.Exception ex)
             {
                 _logger.LogError(ex, $"An error occurred while searching for a movie by tmdbId \"{theMovieDbId}\" from Overseerr: " + ex.Message);
-                throw new System.Exception($"An error occurred while searching for a movie by tmdbId \"{theMovieDbId}\" from Overseerr: " + ex.Message);
+                throw new System.Exception($"An error occurred while searching for a movie by tmdbId \"{theMovieDbId}\" from Overseerr: " + ex.Message, ex);
             }
         }
 
@@ -420,6 +449,7 @@ namespace Requestrr.WebApi.RequestrrBot.DownloadClients.Overseerr
             try
             {
                 HttpResponseMessage response = null;
+                JSONRequest overseerrRequest = null;
                 var overseerrUser = await FindLinkedOverseerUserAsync(request.User.UserId, request.User.Username, OverseerrSettings.Movies.DefaultApiUserId);
 
                 if (OverseerrSettings.Movies.Categories.Any())
@@ -427,6 +457,7 @@ namespace Requestrr.WebApi.RequestrrBot.DownloadClients.Overseerr
                     Permission[] permissions = new[] { Permission.AUTO_APPROVE, Permission.AUTO_APPROVE_MOVIE };
 
                     var category = GetCurrentCategory(request, movie.Title);
+                    _logger.LogIfCategoryIncomplete("Overseerr", category.Name, category.ProfileId, category.RootFolder);
 
                     if (category.Is4K)
                     {
@@ -453,6 +484,7 @@ namespace Requestrr.WebApi.RequestrrBot.DownloadClients.Overseerr
                                 tags = JToken.FromObject(category.Tags),
                                 userId = int.Parse(overseerrUser),
                             }));
+                            overseerrRequest = await TryParseRequestAsync(response);
                         }
                         else
                         {
@@ -471,8 +503,12 @@ namespace Requestrr.WebApi.RequestrrBot.DownloadClients.Overseerr
                                 };
                             }
 
-                            jsonResponse = await response.Content.ReadAsStringAsync();
-                            var overseerrRequest = JsonConvert.DeserializeObject<JSONRequest>(jsonResponse);
+                            overseerrRequest = await TryParseRequestAsync(response);
+                            await response.ThrowIfNotSuccessfulAsync("OverseerrRequestMovieRequest failed", x => x.error);
+                            if (overseerrRequest == null)
+                            {
+                                throw new Exception("Overseerr request response was not in the expected format.");
+                            }
 
                             response = await HttpPutAsync(null, $"{BaseURL}request/{overseerrRequest.ID}", JsonConvert.SerializeObject(new
                             {
@@ -497,6 +533,7 @@ namespace Requestrr.WebApi.RequestrrBot.DownloadClients.Overseerr
                             rootFolder = category.RootFolder,
                             tags = JToken.FromObject(category.Tags)
                         }));
+                        overseerrRequest = await TryParseRequestAsync(response);
                     }
                 }
                 else
@@ -506,6 +543,7 @@ namespace Requestrr.WebApi.RequestrrBot.DownloadClients.Overseerr
                         mediaId = int.Parse(movie.TheMovieDbId),
                         mediaType = "movie",
                     }));
+                    overseerrRequest = await TryParseRequestAsync(response);
                 }
 
                 if (response.StatusCode == System.Net.HttpStatusCode.Forbidden)
@@ -518,7 +556,14 @@ namespace Requestrr.WebApi.RequestrrBot.DownloadClients.Overseerr
 
                 await response.ThrowIfNotSuccessfulAsync("OverseerrRequestMovieRequest failed", x => x.error);
 
-                return new MovieRequestResult();
+                var result = new MovieRequestResult();
+                if (overseerrRequest != null)
+                {
+                    result.RequestId = overseerrRequest.ID;
+                    result.IsPending = overseerrRequest.Status == MediaRequestStatus.PENDING;
+                }
+
+                return result;
             }
             catch (System.Exception ex)
             {
@@ -660,8 +705,55 @@ namespace Requestrr.WebApi.RequestrrBot.DownloadClients.Overseerr
             }
         }
 
+        public async Task<TvEpisode[]> GetSeasonEpisodesAsync(int tvId, int seasonNumber)
+        {
+            try
+            {
+                var response = await HttpGetAsync($"{BaseURL}tv/{tvId}/season/{seasonNumber}");
+                await response.ThrowIfNotSuccessfulAsync("OverseerrGetTvSeasonEpisodes failed", x => x.error);
+
+                var jsonResponse = await response.Content.ReadAsStringAsync();
+                var jsonSeason = JObject.Parse(jsonResponse);
+                var episodesToken = jsonSeason["episodes"] ?? jsonSeason["Episodes"];
+
+                if (episodesToken == null)
+                {
+                    return Array.Empty<TvEpisode>();
+                }
+
+                var episodes = episodesToken
+                    .Select(x =>
+                    {
+                        var numberToken = x["episodeNumber"] ?? x["episode_number"] ?? x["number"];
+                        var episodeNumber = numberToken == null ? 0 : numberToken.Value<int>();
+
+                        return new TvEpisode
+                        {
+                            EpisodeNumber = episodeNumber,
+                            IsAvailable = false,
+                            IsRequested = false
+                        };
+                    })
+                    .Where(x => x.EpisodeNumber > 0)
+                    .OrderBy(x => x.EpisodeNumber)
+                    .ToArray();
+
+                return episodes;
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, $"An error occurred while getting season {seasonNumber} episodes for tv id {tvId} from Overseerr: " + ex.Message);
+                return Array.Empty<TvEpisode>();
+            }
+        }
+
 
         public async Task<TvShow> GetTvShowDetailsAsync(TvShowRequest request, int theTvDbId)
+        {
+            return (await GetTvShowAsync(request, theTvDbId)).TvShow;
+        }
+
+        private async Task<(TvShow TvShow, TrackedTitle TrackedTitle)> GetTvShowAsync(TvShowRequest request, int theTvDbId)
         {
             try
             {
@@ -673,12 +765,12 @@ namespace Requestrr.WebApi.RequestrrBot.DownloadClients.Overseerr
 
                 var tvShow = JsonConvert.DeserializeObject<JSONMedia>(jsonResponse);
 
-                return ConvertTvShow(tvShow, category.Is4K ? tvShow.MediaInfo?.Status4k : tvShow.MediaInfo?.Status);
+                return (ConvertTvShow(tvShow, category.Is4K), ConvertToTrackedTitle(tvShow));
             }
             catch (System.Exception ex)
             {
                 _logger.LogError(ex, $"An error occurred while searching for a tv show by tmdbId \"{theTvDbId}\" from Overseerr: " + ex.Message);
-                throw new System.Exception($"An error occurred while searching for a tv show by tmdbId \"{theTvDbId}\" from Overseerr: " + ex.Message);
+                throw new System.Exception($"An error occurred while searching for a tv show by tmdbId \"{theTvDbId}\" from Overseerr: " + ex.Message, ex);
             }
         }
 
@@ -693,6 +785,7 @@ namespace Requestrr.WebApi.RequestrrBot.DownloadClients.Overseerr
                         : new HashSet<int> { season.SeasonNumber };
 
                 HttpResponseMessage response = null;
+                JSONRequest overseerrRequest = null;
                 var overseerrUser = await FindLinkedOverseerUserAsync(request.User.UserId, request.User.Username, OverseerrSettings.TvShows.DefaultApiUserId);
 
                 if (OverseerrSettings.TvShows.Categories.Any())
@@ -700,6 +793,7 @@ namespace Requestrr.WebApi.RequestrrBot.DownloadClients.Overseerr
                     Permission[] permissions = new[] { Permission.AUTO_APPROVE, Permission.AUTO_APPROVE_TV };
 
                     var category = GetCurrentCategory(request, tvShow.Title);
+                    _logger.LogIfCategoryIncomplete("Overseerr", category.Name, category.ProfileId, category.RootFolder);
 
                     if (category.Is4K)
                     {
@@ -728,6 +822,7 @@ namespace Requestrr.WebApi.RequestrrBot.DownloadClients.Overseerr
                                 tags = JToken.FromObject(category.Tags),
                                 userId = int.Parse(overseerrUser),
                             }));
+                            overseerrRequest = await TryParseRequestAsync(response);
                         }
                         else
                         {
@@ -747,8 +842,12 @@ namespace Requestrr.WebApi.RequestrrBot.DownloadClients.Overseerr
                                 };
                             }
 
-                            jsonResponse = await response.Content.ReadAsStringAsync();
-                            var overseerrRequest = JsonConvert.DeserializeObject<JSONRequest>(jsonResponse);
+                            overseerrRequest = await TryParseRequestAsync(response);
+                            await response.ThrowIfNotSuccessfulAsync("OverseerrRequestTvShowRequest failed", x => x.error);
+                            if (overseerrRequest == null)
+                            {
+                                throw new Exception("Overseerr request response was not in the expected format.");
+                            }
 
                             response = await HttpPutAsync(null, $"{BaseURL}request/{overseerrRequest.ID}", JsonConvert.SerializeObject(new
                             {
@@ -777,6 +876,7 @@ namespace Requestrr.WebApi.RequestrrBot.DownloadClients.Overseerr
                             rootFolder = category.RootFolder,
                             tags = JToken.FromObject(category.Tags)
                         }));
+                        overseerrRequest = await TryParseRequestAsync(response);
                     }
                 }
                 else
@@ -787,6 +887,7 @@ namespace Requestrr.WebApi.RequestrrBot.DownloadClients.Overseerr
                         mediaType = "tv",
                         seasons = wantedSeasonIds.ToArray(),
                     }));
+                    overseerrRequest = await TryParseRequestAsync(response);
                 }
 
                 if (response.StatusCode == System.Net.HttpStatusCode.Forbidden)
@@ -799,13 +900,48 @@ namespace Requestrr.WebApi.RequestrrBot.DownloadClients.Overseerr
 
                 await response.ThrowIfNotSuccessfulAsync("OverseerrRequestTvShowRequest failed", x => x.error);
 
-                return new TvShowRequestResult();
+                var result = new TvShowRequestResult();
+                if (overseerrRequest != null)
+                {
+                    result.RequestId = overseerrRequest.ID;
+                    result.IsPending = overseerrRequest.Status == MediaRequestStatus.PENDING;
+                }
+
+                return result;
             }
             catch (System.Exception ex)
             {
                 _logger.LogError(ex, $"An error while requesting tv show \"{tvShow.Title}\" from Overseerr: " + ex.Message);
                 throw new System.Exception($"An error while requesting tv show \"{tvShow.Title}\" from Overseerr: " + ex.Message);
             }
+        }
+
+        public async Task<bool> ApproveRequestAsync(int requestId)
+        {
+            var response = await HttpPostAsync(null, $"{BaseURL}request/{requestId}/approve", "{}");
+            await response.ThrowIfNotSuccessfulAsync("OverseerrApproveRequest failed", x => x.error);
+            return true;
+        }
+
+        public async Task<bool> DeclineRequestAsync(int requestId)
+        {
+            var response = await HttpPostAsync(null, $"{BaseURL}request/{requestId}/decline", "{}");
+            await response.ThrowIfNotSuccessfulAsync("OverseerrDeclineRequest failed", x => x.error);
+            return true;
+        }
+
+        public async Task<JSONRequest> TryGetRequestAsync(int requestId)
+        {
+            var response = await HttpGetAsync($"{BaseURL}request/{requestId}");
+            if (response.StatusCode == HttpStatusCode.NotFound)
+            {
+                return null;
+            }
+
+            var content = await response.Content.ReadAsStringAsync();
+            await response.ThrowIfNotSuccessfulAsync("OverseerrGetRequest failed", x => x.error);
+
+            return JsonConvert.DeserializeObject<JSONRequest>(content);
         }
 
 
@@ -831,7 +967,8 @@ namespace Requestrr.WebApi.RequestrrBot.DownloadClients.Overseerr
             {
                 var notificationSettings = await GetUserNotificationSettings(overseerrUserID);
 
-                if (notificationSettings.DiscordID != null && notificationSettings.DiscordID.Equals(userId, StringComparison.InvariantCultureIgnoreCase))
+                if (notificationSettings.DiscordID != null && notificationSettings.DiscordID.Equals(userId, StringComparison.InvariantCultureIgnoreCase)
+                    || notificationSettings.DiscordIds != null && notificationSettings.DiscordIds.Contains(userId))
                 {
                     return true;
                 }
@@ -854,7 +991,8 @@ namespace Requestrr.WebApi.RequestrrBot.DownloadClients.Overseerr
                 {
                     var notificationSettings = await GetUserNotificationSettings(user.ID);
 
-                    if (notificationSettings.DiscordID != null && notificationSettings.DiscordID.Equals(userId, StringComparison.InvariantCultureIgnoreCase))
+                    if (notificationSettings.DiscordID != null && notificationSettings.DiscordID.Equals(userId, StringComparison.InvariantCultureIgnoreCase)
+                        || notificationSettings.DiscordIds != null && notificationSettings.DiscordIds.Contains(userId))
                     {
                         _requesterIdToOverseerUserID[userId] = user.ID;
                         _requesterIdToOverseerDisplayName[userId] = user.DisplayName;
@@ -897,6 +1035,51 @@ namespace Requestrr.WebApi.RequestrrBot.DownloadClients.Overseerr
             return JsonConvert.DeserializeObject<JSONUserNotificationSettings>(jsonResponse);
         }
 
+        private Task<TrackedTitle> FindTrackedMovieAsync(string externalId)
+        {
+            return FindTrackedTitleAsync(externalId, MediaTypes.MOVIE, async x => (await GetMovieAsync(new MovieRequest(null, int.MinValue), x)).TrackedTitle);
+        }
+
+        private Task<TrackedTitle> FindTrackedTvShowAsync(string externalId)
+        {
+            return FindTrackedTitleAsync(externalId, MediaTypes.TV, async x => (await GetTvShowAsync(new TvShowRequest(null, int.MinValue, string.Empty), x)).TrackedTitle);
+        }
+
+        /// <summary>
+        /// Finds a title by its IMDb or TVDB ID, for when its TMDB ID no longer works
+        /// </summary>
+        /// <param name="externalId">ID with the prefix used by the Overseerr search, for example "imdb:tt0111161"</param>
+        /// <param name="mediaType">Type of title to find</param>
+        /// <param name="getTitleAsync">Gets the title by TMDB ID</param>
+        /// <returns>Returns null if it could not be found, an error only affects this title so the others can still be checked</returns>
+        private async Task<TrackedTitle> FindTrackedTitleAsync(string externalId, MediaTypes mediaType, Func<int, Task<TrackedTitle>> getTitleAsync)
+        {
+            try
+            {
+                var response = await HttpGetAsync($"{BaseURL}search/?query={Uri.EscapeDataString(externalId)}&page=1&language=en");
+                await response.ThrowIfNotSuccessfulAsync("OverseerrExternalIdSearch failed", x => x.error);
+
+                var jsonResponse = await response.Content.ReadAsStringAsync();
+                var media = JsonConvert.DeserializeObject<JSONSearchResult>(jsonResponse).Results.FirstOrDefault(x => x.MediaType == mediaType);
+
+                return media != null ? await getTitleAsync(media.Id) : null;
+            }
+            catch (System.Exception ex)
+            {
+                _logger.LogError(ex, $"An error occurred while searching for \"{externalId}\" from Overseerr: " + ex.Message);
+                return null;
+            }
+        }
+
+        private static TrackedTitle ConvertToTrackedTitle(JSONMedia jsonMedia)
+        {
+            var imdbId = !string.IsNullOrWhiteSpace(jsonMedia.ImdbId) ? jsonMedia.ImdbId : jsonMedia.ExternalIds?.ImdbId;
+            var tvdbId = jsonMedia.TvdbId.ToString();
+            var externalId = !string.IsNullOrWhiteSpace(imdbId) ? $"imdb:{imdbId}" : tvdbId != "0" ? $"tvdb:{tvdbId}" : null;
+
+            return new TrackedTitle { Id = jsonMedia.Id, ClientId = externalId, ImdbId = imdbId, Title = jsonMedia.Title ?? jsonMedia.Name };
+        }
+
         private Movie ConvertMovie(JSONMedia jsonMedia, MediaStatus? mediaStatus)
         {
             return new Movie
@@ -928,8 +1111,10 @@ namespace Requestrr.WebApi.RequestrrBot.DownloadClients.Overseerr
             };
         }
 
-        private TvShow ConvertTvShow(JSONMedia jsonMedia, MediaStatus? mediaInfo)
+        private TvShow ConvertTvShow(JSONMedia jsonMedia, bool is4K)
         {
+            var mediaInfo = is4K ? jsonMedia.MediaInfo?.Status4k : jsonMedia.MediaInfo?.Status;
+
             return new TvShow
             {
                 TheTvDbId = jsonMedia.Id,
@@ -948,18 +1133,19 @@ namespace Requestrr.WebApi.RequestrrBot.DownloadClients.Overseerr
                 HasEnded = !jsonMedia.InProduction,
                 Network = jsonMedia.Networks.FirstOrDefault()?.Name,
                 Status = jsonMedia.Status,
-                Seasons = ConvertSeasons(jsonMedia)
+                Seasons = ConvertSeasons(jsonMedia, is4K)
             };
         }
 
-        private TvSeason[] ConvertSeasons(JSONMedia jsonMedia)
+        private TvSeason[] ConvertSeasons(JSONMedia jsonMedia, bool is4K)
         {
             var seasons = jsonMedia.Seasons.Select(x =>
                 new NormalTvSeason
                 {
                     SeasonNumber = x.SeasonNumber,
                     IsAvailable = x.Status == MediaStatus.AVAILABLE,
-                    IsRequested = ConvertRequestedState(x.Status)
+                    IsRequested = ConvertRequestedState(x.Status),
+                    Episodes = Array.Empty<TvEpisode>()
                 }).ToArray();
 
             if (jsonMedia.MediaInfo != null)
@@ -969,6 +1155,7 @@ namespace Requestrr.WebApi.RequestrrBot.DownloadClients.Overseerr
                     foreach (var season in seasons)
                     {
                         var request = jsonMedia.MediaInfo.Requests
+                            .Where(x => x.Is4K == is4K)
                             .Where(x => x.Seasons.Any(s => s.SeasonNumber == season.SeasonNumber))
                             .Where(x => x.Status == MediaRequestStatus.PENDING || x.Status == MediaRequestStatus.APPROVED)
                             .FirstOrDefault();
@@ -986,11 +1173,12 @@ namespace Requestrr.WebApi.RequestrrBot.DownloadClients.Overseerr
                     foreach (var season in seasons)
                     {
                         var mediaSeason = jsonMedia.MediaInfo.Seasons.FirstOrDefault(x => x.SeasonNumber == season.SeasonNumber);
+                        var seasonStatus = is4K ? mediaSeason?.Status4k : mediaSeason?.Status;
 
-                        if (mediaSeason != null && (mediaSeason.Status == MediaStatus.PROCESSING || mediaSeason.Status == MediaStatus.PARTIALLY_AVAILABLE || mediaSeason.Status == MediaStatus.AVAILABLE))
+                        if (seasonStatus == MediaStatus.PROCESSING || seasonStatus == MediaStatus.PARTIALLY_AVAILABLE || seasonStatus == MediaStatus.AVAILABLE)
                         {
-                            season.IsAvailable = mediaSeason.Status == MediaStatus.AVAILABLE;
-                            season.IsRequested = ConvertRequestedState(mediaSeason.Status);
+                            season.IsAvailable = seasonStatus == MediaStatus.AVAILABLE;
+                            season.IsRequested = ConvertRequestedState(seasonStatus.Value);
                         }
                     }
                 }
@@ -1012,6 +1200,35 @@ namespace Requestrr.WebApi.RequestrrBot.DownloadClients.Overseerr
             }
 
             return RequestedState.None;
+        }
+
+        private static async Task<JSONRequest> TryParseRequestAsync(HttpResponseMessage response)
+        {
+            try
+            {
+                var content = await response.Content.ReadAsStringAsync();
+                return JsonConvert.DeserializeObject<JSONRequest>(content);
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        /// <summary>
+        /// Checks if Overseerr could not look up a title, it answers with a 500 even when the title no longer exists
+        /// </summary>
+        private static bool IsFailedLookup(Exception ex)
+        {
+            return ex.InnerException is HttpRequestException { StatusCode: HttpStatusCode.InternalServerError };
+        }
+
+        /// <summary>
+        /// Checks if Overseerr could not be reached. Any other error status comes from a proxy or wrong settings, and a timeout is thrown as a TaskCanceledException.
+        /// </summary>
+        private static bool IsConnectionError(Exception ex)
+        {
+            return ex.InnerException is TaskCanceledException || (ex.InnerException is HttpRequestException && !IsFailedLookup(ex));
         }
 
         private Task<HttpResponseMessage> HttpGetAsync(string url)
@@ -1199,7 +1416,10 @@ namespace Requestrr.WebApi.RequestrrBot.DownloadClients.Overseerr
         public class JSONUserNotificationSettings
         {
             [JsonProperty("discordId")]
-            public string DiscordID { get; set; }
+            public string DiscordID { get; set; } = null;
+
+            [JsonProperty("discordIds")]
+            public string[] DiscordIds { get; set; } = null;
         }
 
         public class JSONUserResult
@@ -1218,6 +1438,9 @@ namespace Requestrr.WebApi.RequestrrBot.DownloadClients.Overseerr
 
         public class JSONExternalIds
         {
+            [JsonProperty("imdbId")]
+            public string ImdbId { get; set; }
+
             [JsonProperty("tvdbId")]
             public object TvdbId { get; set; }
         }
@@ -1263,8 +1486,31 @@ namespace Requestrr.WebApi.RequestrrBot.DownloadClients.Overseerr
 
             public MediaRequestStatus Status => (MediaRequestStatus)StatusValue;
 
+            /// <summary>
+            /// Seerr changes an approved request to failed or completed later on, so every decided request that was not declined was approved
+            /// </summary>
+            public bool WasApproved => Status != MediaRequestStatus.PENDING && Status != MediaRequestStatus.DECLINED;
+
+            [JsonProperty("is4k")]
+            public bool Is4K { get; set; }
+
+            [JsonProperty("type")]
+            public string Type { get; set; }
+
+            [JsonProperty("modifiedBy")]
+            public JSONUserResult ModifiedBy { get; set; }
+
+            [JsonProperty("media")]
+            public JSONRequestMedia Media { get; set; }
+
             [JsonProperty("seasons")]
             public List<JSONTvSeason> Seasons { get; set; }
+        }
+
+        public class JSONRequestMedia
+        {
+            [JsonProperty("tmdbId")]
+            public int? TmdbId { get; set; }
         }
 
         public class MediaInfo
@@ -1397,6 +1643,9 @@ namespace Requestrr.WebApi.RequestrrBot.DownloadClients.Overseerr
                     return MediaTypesConverter.FromString(MediaTypeValue);
                 }
             }
+
+            [JsonProperty("imdbId")]
+            public string ImdbId { get; set; }
 
             public object TvdbId
             {

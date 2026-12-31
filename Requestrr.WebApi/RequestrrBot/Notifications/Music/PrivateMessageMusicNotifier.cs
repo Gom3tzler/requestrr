@@ -1,4 +1,5 @@
-﻿using DSharpPlus;
+﻿using System;
+using DSharpPlus;
 using DSharpPlus.Entities;
 using DSharpPlus.Exceptions;
 using Microsoft.Extensions.Logging;
@@ -38,6 +39,7 @@ namespace Requestrr.WebApi.RequestrrBot.Notifications.Music
                     try
                     {
                         DiscordMember user = null;
+                        bool lookupFailed = false;
                         foreach (DiscordGuild guild in _discordClient.Guilds.Values)
                         {
                             try
@@ -45,13 +47,27 @@ namespace Requestrr.WebApi.RequestrrBot.Notifications.Music
                                 user = await guild.GetMemberAsync(ulong.Parse(userId));
                                 break;
                             }
-                            catch { }
+                            catch (NotFoundException)
+                            {
+                                // Ignore and keep searching other guilds
+                            }
+                            catch (System.Exception ex)
+                            {
+                                lookupFailed = true;
+                                _logger.LogError(ex, $"An error occurred while looking up user with ID {userId} for a music artist notification: " + ex.Message);
+                            }
                         }
 
                         if (user != null)
                         {
                             DiscordDmChannel channel = await user.CreateDmChannelAsync();
                             await channel.SendMessageAsync(Language.Current.DiscordNotificationMusicArtistDM.ReplaceTokens(musicArtist), DiscordMusicUserInterface.GenerateMusicArtistDetails(musicArtist));
+                            await Task.Delay(TimeSpan.FromSeconds(1));
+                        }
+                        else if (lookupFailed)
+                        {
+                            // Discord could not tell if the user has left, keep the notification for the next check
+                            continue;
                         }
                         else
                         {

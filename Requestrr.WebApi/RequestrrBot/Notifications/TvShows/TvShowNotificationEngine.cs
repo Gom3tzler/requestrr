@@ -15,6 +15,7 @@ namespace Requestrr.WebApi.RequestrrBot.Notifications.TvShows
         private readonly ITvShowNotifier _notifier;
         private readonly ILogger _logger;
         private readonly TvShowNotificationsRepository _notificationRequestRepository;
+        private readonly TitleTracker _titleTracker = new TitleTracker("TvShows");
         private Task _notificationTask = null;
         private CancellationTokenSource _tokenSource = new CancellationTokenSource();
 
@@ -41,7 +42,24 @@ namespace Requestrr.WebApi.RequestrrBot.Notifications.TvShows
                     try
                     {
                         currentRequests = _notificationRequestRepository.GetAllTvShowNotifications();
-                        var tvShows = (await _tvShowSearcher.GetTvShowDetailsAsync(new HashSet<int>(currentRequests.Keys), _tokenSource.Token)).ToDictionary(x => x.TheTvDbId, x => x);
+                        var lookup = _titleTracker.StartLookup();
+                        var tvShows = (await _tvShowSearcher.GetTvShowDetailsAsync(new HashSet<int>(currentRequests.Keys), lookup, _tokenSource.Token)).ToDictionary(x => x.TheTvDbId, x => x);
+
+                        foreach (var changedId in lookup.ChangedIds)
+                        {
+                            _logger.LogWarning($"The ID of a tv show with notifications was changed from {changedId.Key} to {changedId.Value}, moving its notifications.");
+                            _notificationRequestRepository.ChangeTvShowId(changedId.Key, changedId.Value);
+                        }
+
+                        foreach (var tvShowId in _titleTracker.CompleteLookup(currentRequests.Keys, lookup, DateTime.UtcNow))
+                        {
+                            _logger.LogWarning($"Removing notifications for tv show with ID {tvShowId} for {currentRequests[tvShowId].Select(x => x.UserId).Distinct().Count()} user(s), as it could not be looked up for {TitleTracker.MaxFailedDays} days.");
+
+                            foreach (var tvNotification in currentRequests[tvShowId])
+                            {
+                                _notificationRequestRepository.RemoveSeasonNotification(tvNotification);
+                            }
+                        }
 
                         foreach (var request in currentRequests.Where(x => tvShows.ContainsKey(x.Key)))
                         {
@@ -84,24 +102,6 @@ namespace Requestrr.WebApi.RequestrrBot.Notifications.TvShows
                     catch (Exception ex)
                     {
                         _logger.LogError(ex, "An error occurred while retrieving all tv show notification: " + ex.Message);
-                        if (ex.Message.Contains("An error occurred while searching for a tv show by tmdbId"))
-                        {
-                            try
-                            {
-                                string tmdbId = ex.Message.Split("An error occurred while searching for a tv show by tmdbId \"")[1].Split("\"")[0];
-                                _logger.LogWarning($"Removing notifications for TV Show {tmdbId}");
-                                int id = int.Parse(tmdbId);
-                                
-                                foreach (TvShowNotification tvNotification in currentRequests[id])
-                                {
-                                    _notificationRequestRepository.RemoveSeasonNotification(tvNotification);
-                                }
-                            }
-                            catch
-                            {
-                                _logger.LogWarning("Removing notification failed...");
-                            }
-                        }
                     }
 
                     await Task.Delay(TimeSpan.FromMinutes(5), _tokenSource.Token);
