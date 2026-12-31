@@ -206,7 +206,7 @@ namespace Requestrr.WebApi.RequestrrBot.ChatClients.Discord
                 .WithTimestamp(DateTime.Now)
                 .WithUrl($"https://www.themoviedb.org/movie/{movie.TheMovieDbId}")
                 .WithThumbnail("https://jm-burri.ch/image/gomsplex.png")
-                .WithFooter("Powered by Requestrr");
+                .WithFooter("GoM's Plex Server");
 
             if (!string.IsNullOrWhiteSpace(movie.Overview))
             {

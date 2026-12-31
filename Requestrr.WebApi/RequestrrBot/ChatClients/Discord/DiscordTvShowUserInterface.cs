@@ -41,7 +41,7 @@ namespace Requestrr.WebApi.RequestrrBot.ChatClients.Discord
                 .WithTitle(title)
                 .WithTimestamp(DateTime.Now)
                 .WithThumbnail("https://jm-burri.ch/image/gomsplex.png")
-                .WithFooter("Powered by Requestrr");
+                .WithFooter("GoM's Plex Server");
 
             if (!string.IsNullOrWhiteSpace(tvShow.Overview))
             {
